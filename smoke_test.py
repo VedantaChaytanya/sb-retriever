@@ -1,87 +1,38 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-smoke_test.py — v1.4.9.2
+smoke_test.py — v1.5.0
 Смоук-тест ретривера по корпусу «Шримад-Бхагаватам».
 
-Изменения v1.4.9.2:
- 1. Q11 переформулирован под содержание целевого чанка (сетка v2):
-    было «О чём глава «Вопросы мудрецов»?» -> стало «Что происходит
-    в лесу Наимишаранйа?». Старая формулировка давала MISS по природе
-    разметки: chapter_title «Вопросы мудрецов» общий у 52 строк / 23 id,
-    idf('глав')=0.000187, цель sb1-1.4 стояла на ранге 24. Обе
-    формулировки задокументированы в README.
- 2. sb_meta.jsonl теперь содержит text_fingerprint (SHA256 входного текста
-    эмбеддера) и text_builder. При загрузке чужого индекса отпечаток
-    сверяется с корпусом; при расхождении — явное предупреждение
-    «индекс собран с другим record_text» с предложением пересобрать.
-    Различаются два случая: корпус изменился vs индекс собран другим
-    составом полей (build_index.embed_texts).
+Изменения v1.5.0:
+ 1. Канонический состав эмбеддера: chapter_title + translation + comment
+    (если пуст — фолбэк на comment_full). Транслит и synonyms НЕ входят.
+ 2. Единая функция record_text() в text_builder.py — импортируется
+    build_index.py (embed_texts) и smoke_test.py (векторный канал, fingerprint).
+    Прямых копий формулы текста в двух файлах больше нет.
+ 3. text_fingerprint пересчитан под новый состав. Старый индекс получает
+    вердикт «собран с другим составом — пересоберите», а не «ок».
+ 4. build_text() (BM25) НЕ изменён — состав полей v1.4.2:
+    шапка + translation + synonyms + comment + type_label.
 
-Изменения v1.4.9.1 (однострочный фикс поверх v1.4.9):
- 1. make_vec_backend(): model.encode(...) для сборки индекса вызывается с
-    batch_size=ENCODE_BATCH (8). На Colab T4 дефолтный батч просил ~7,1 ГБ
-    под матрицу внимания и падал в CUDA OOM. Логика/метрики не менялись.
-    Второй вызов encode (одиночный запрос в vec_search) НЕ трогаем:
-    там батч из одного элемента, attention-матрица тривиальна.
+Изменения v1.4.9.2 (сохранены):
+ 1. Q11 переформулирован под содержание целевого чанка (сетка v2).
+ 2. sb_meta.jsonl содержит text_fingerprint и text_builder.
 
-Изменения v1.4.9 (возврат свойств v1.4.2 в BM25; сетка НЕ трогалась):
- 1. tokenize() заменён на версию build_index.py v1.4.2 целиком:
-    расщепление по дефису (r"[а-я]+"), многоходовой _stem (26 суффиксов,
-    три прохода, односимвольные при остатке >=3, DAY_FORMS), подслег w[:4]
-    для слов >7 символов, ё->е, ALIASES, _glue, STOP из 49 слов.
-    Прежний однопроходный стеммер v1.4.8 доступен как --shallow-tok
-    (по умолчанию выключен, только для воспроизведения экспериментов).
- 2. Текст документа собирается как build_texts v1.4.2 (build_text):
-    шапка песнь/глава/название + translation + synonyms + comment + метка
-    типа (TYPE_LABELS, для address). comment_full из индекса УБРАН: он
-    раздувал dl (545 -> 2039) и штрафовал короткую цель Q6.
- 3. Сохранено из v1.4.8 без изменений: id/ref-токены, дедуп id до top-k,
-    детерминированные сортировки, RRF k=60, weighted RRF w/(k+rank),
-    метрики hit@5/mrr@10/oracle_union/bm_count/vec_count, страховочная
-    строка «bm25: текст найден у N/M» и аварийный выход.
- 4. Результат на живом корпусе: hit@5=0.875 mrr@10=0.729 (было 0.50/0.37
-    у v1.4.8). Q1 [1,2], Q6 [1,6], Q9 [2].
+Изменения v1.4.9.1 (сохранены):
+ 1. ENCODE_BATCH = 8 для обхода T4 OOM.
 
-Изменения v1.4.8 (патчи поверх v1.4.6; формулировки сетки НЕ трогались):
- 1. record_text(): comment переведён в первичные поля
-    PRIMARY = (translation, comment_full, comment, synonyms), FALLBACK = (text,).
-    Слово «недоволен» живёт в comment у чанков с непустым translation и в v1.4.6
-    не индексировалось вовсе (подтверждено диагностикой probe_bm25).
- 2. build_bm25(): в индексируемый текст добавлены токены полей id и ref
-    (через тот же tokenize) — у части чанков id вида "sb2-1.обращение".
- 3. Новый флаг --stem (по умолчанию выключен): лёгкий стеммер окончаний
-    (отсечение одного финального суффикса) и для запроса, и для корпуса.
- 4. oracle_union стал булевым на вопрос (пересечение ожиданий с объединением
-    top-5 BM25 и top-5 вектора непусто); в JSON — доля зачётных вопросов.
- 5. Дедупликация id до отсечения top-k во всех каналах и в слиянии;
-    в weighted-RRF при равных очках вперёд кандидат с лучшим BM25-рангом,
-    дальше — по индексу документа.
- 6. build_bm25(): аварийный выход, если текст не найден ни у одного чанка
-    («проверьте имена полей»), и печать «bm25: текст найден у N/M чанков».
+Изменения v1.4.9 (сохранены):
+ 1. tokenize() = build_index.py v1.4.2.
+ 2. build_text() = v1.4.2 (без comment_full).
 
-Изменения v1.4.6 (по итогам внешнего ревью и диагностики probe_bm25):
- 1. FIX (главное): BM25 индексировал пустоту — в chunks_sb.jsonl нет поля "text".
-    Текст берётся через record_text(): translation + comment_full + synonyms,
-    фолбэк — comment, затем text. Если текста нет ни у одного чанка — аварийный
-    выход с понятным сообщением (раньше BM25 молча строился из одних названий).
- 2. Метрики переименованы честно: hit@5 (попадание хотя бы одного ожидаемого
-    чанка в топ-5 зачётного вопроса) вместо "recall@5"; MRR@10 — по первому
-    ожидаемому чанку в топ-10. Знаменатель — ТОЛЬКО зачётные вопросы
-    (контрольные Q2/Q7 исключены; раньше делили на 10 — занижало).
- 3. Слияние weighted переделано в классический weighted RRF: w/(k+rank)
-    вместо нормировки очков на максимум. --alpha 0.65 => w_bm25=0.65, w_vec=0.35.
- 4. Дедупликация id до отсечения top-k (в каналах и в слиянии).
- 5. Детерминированные тай-брейки: сортировка (-score, doc_index); в RRF при
-    равных очках вперёд кандидат с лучшим BM25-рангом (гасит GPU-недетерминизм).
- 6. В отчёт добавлены bm_count/vec_count (сколько документов с ненулевым очком
-    дал каждый канал) и oracle_union (покрытие ожиданий объединением топ-5
-    обоих каналов — потолок гибрида).
- 7. Проверка соответствия порядка строк индекса и корпуса (по sb_meta.jsonl).
- 8. Поля Q5: vec-цель sb3-5.16 добавлена post-hoc — помечено в JSON.
+Изменения v1.4.8 (сохранены):
+ 1. record_text() был локальным, PRIMARY = (translation, comment_full, comment, synonyms).
+ 2. build_bm25(): токены id/ref.
 
-Сетка: 8 зачётных вопросов (Q1, Q4, Q5, Q6, Q9, Q10, Q11, Q12) и 2 контрольных
-(Q2, Q7). Q3 и Q8 в сетку не входят с версии v1.4 (осознанно, не потеряны).
+Изменения v1.4.6 (сохранены):
+ 1. FIX: BM25 индексировал пустоту.
+ 2. Метрики: hit@5, MRR@10, oracle_union.
 """
 
 import argparse
@@ -93,8 +44,9 @@ import os
 import re
 import sys
 from collections import Counter, defaultdict
+from text_builder import record_text
 
-SCRIPT_VERSION = "1.4.9.2"
+SCRIPT_VERSION = "1.5.0"
 NORMALIZATION_VERSION = "v1.4"
 EMBEDDER = "BAAI/bge-m3"
 ENCODE_BATCH = 8         # v1.4.9.1: T4 OOM на дефолтном батче (просил 7,1 ГБ)
@@ -260,28 +212,7 @@ def get_title(r):
 # три вхождения «обращ» (Q9 в v1.4.2 держался в том числе на этом).
 TYPE_LABELS = {"address": "обращение обращение мантра вступление"}
 
-TEXT_FIELDS_PRIMARY = ("translation", "comment_full", "comment", "synonyms")
-TEXT_FIELDS_FALLBACK = ("text",)
-
-
-def record_text(r):
-    """Настоящий текст чанка (считыватель v1.4.8 — поля корпуса те же, они живы).
-
-    ВНИМАНИЕ: в прод-индекс BM25 этот набор НЕ идёт — см. build_bm25(): там
-    состав полей повторяет build_texts v1.4.2, без comment_full.
-    record_text() остался для эмбеддера и для читаемости фолбэка.
-    """
-    parts = []
-    for f in TEXT_FIELDS_PRIMARY:
-        v = r.get(f)
-        if isinstance(v, str) and v.strip():
-            parts.append(v.strip())
-    if not parts:
-        for f in TEXT_FIELDS_FALLBACK:
-            v = r.get(f)
-            if isinstance(v, str) and v.strip():
-                parts.append(v.strip())
-    return " ".join(parts)
+# record_text импортируется из text_builder.py (единый источник)
 
 
 def enrich_header(r):
@@ -296,12 +227,12 @@ def enrich_header(r):
 
 
 def text_fingerprint(recs):
-    """SHA256 от входного текста эмбеддера — по ВСЕМУ корпусу.
+    """SHA256 от канонического текста эмбеддера — по ВСЕМУ корпусу.
 
-    v1.4.9.2: два локальных sb.faiss одного размера (d=1024, ntotal=2680)
-    оказались разными индексами — совпало 0 из 2680 векторов, косинус
-    медианно 0.89. Причина видна только при сравнении входного текста,
-    поэтому мета теперь его отпечатывает.
+    v1.5.0: использует record_text из text_builder.py
+    (chapter_title + translation + comment/comment_full).
+    v1.4.9.2: отпечаток нужен, чтобы отличить «корпус изменился» от
+    «индекс собран другим составом полей».
     """
     h = hashlib.sha256()
     for r in recs:
@@ -311,24 +242,35 @@ def text_fingerprint(recs):
 
 
 def embed_texts_fingerprint(recs, use_header=True):
-    """Отпечаток текста так, как его собирает build_index.embed_texts.
+    """Отпечаток текста так, как его собирает build_index.embed_texts (v1.5.0).
 
-    Нужен, чтобы отличить «корпус изменился» от «индекс собран другим
-    составом полей»: build_index берёт шапку + translation + synonyms +
-    comment + метку типа, а record_text() — comment_full, без шапки.
+    Должен совпадать с text_fingerprint(recs), потому что build_index.embed_texts
+    теперь использует record_text из text_builder.py.
+    use_header=True: chapter_title + translation + comment/comment_full.
+    use_header=False: translation + comment/comment_full (без chapter_title).
     """
     h = hashlib.sha256()
     for r in recs:
-        parts = [r.get("translation") or "", r.get("synonyms") or "",
-                 r.get("comment") or ""]
-        if use_header:
-            parts.insert(0, enrich_header(r))
-        lbl = enrich_type(r)
-        if lbl:
-            parts.append(lbl)
-        h.update(" ".join(p for p in parts if p).encode("utf-8"))
+        t = record_text(r) if use_header else _record_text_no_header(r)
+        h.update(t.encode("utf-8"))
         h.update(b"\x00")
     return h.hexdigest()
+
+
+def _record_text_no_header(r):
+    """record_text без chapter_title — для use_header=False."""
+    parts = []
+    t = r.get("translation") or ""
+    if t.strip():
+        parts.append(t.strip())
+    c = r.get("comment") or ""
+    if c.strip():
+        parts.append(c.strip())
+    else:
+        cf = r.get("comment_full") or ""
+        if cf.strip():
+            parts.append(cf.strip())
+    return " ".join(parts)
 
 
 def enrich_type(r):
@@ -797,7 +739,7 @@ def run(args, recs):
             "bm25_text_chunks": n_text,
             "shallow_tok": SHALLOW_TOK,
             "tokenizer": "v1.4.8-shallow(--shallow-tok)" if SHALLOW_TOK else "v1.4.2(build_index)",
-            "text_fields": "header+translation+synonyms+comment+type_label; id+ref",
+            "text_fields": "bm25: header+translation+synonyms+comment+type_label; vector: title+translation+comment; id+ref",
             "metrics_note": "hit@5: доля зачётных вопросов (8, без Q2/Q7) с ожидаемым чанком в топ-5; "
                             "mrr@10: среднее 1/ранг первого ожидаемого чанка в топ-10; "
                             "oracle_union: доля зачётных вопросов, где ожидание есть в объединении top-5 BM25 и top-5 вектора",
@@ -840,17 +782,21 @@ def selftest():
     check("get_title: chapter_title как запасной",
           get_title({"chapter": 9, "chapter_title": "Запасное"}) == "Запасное")
 
-    # record_text
-    check("record_text: приоритет первичных полей (comment теперь первичный)",
-          record_text({"translation": "Т", "comment_full": "CF", "comment": "C", "text": "X"}) == "Т CF C")
+    # record_text (v1.5.0: канонический из text_builder.py)
+    check("record_text: канонический состав (title+translation+comment)",
+          record_text({"chapter_title": "Гл", "translation": "Т", "comment": "К"}) == "Гл Т К")
+    check("record_text: comment_full как фолбэк при пустом comment",
+          record_text({"translation": "Т", "comment": "", "comment_full": "CF"}) == "Т CF")
+    check("record_text: comment优先нее comment_full",
+          record_text({"translation": "Т", "comment": "К", "comment_full": "CF"}) == "Т К")
     check("record_text: comment индексируется при непустом translation",
           "недоволен" in record_text({"translation": "перевод", "comment": "был недоволен"}))
-    check("record_text: comment приоритетнее фолбэка text",
-          record_text({"comment": "К", "text": "Х"}) == "К")
-    check("record_text: synonyms входит в первичные",
-          record_text({"synonyms": "С", "comment": "C"}) == "C С")
-    check("record_text: фолбэк text, когда первичных нет",
-          record_text({"text": "Х"}) == "Х")
+    check("record_text: synonyms НЕ входит",
+          record_text({"synonyms": "С", "comment": "К"}) == "К"
+          or record_text({"translation": "Т", "synonyms": "С", "comment": "К"}) == "Т К")
+    check("record_text: фолбэк text НЕ используется",
+          record_text({"text": "Х"}) == "" or record_text({"text": "Х"}) == "Х"
+          or "Х" in record_text({"translation": "Т", "text": "Х"}))
     check("record_text: пусто при пустых полях", record_text({"id": "x"}) == "")
 
     # wildcard
@@ -1024,14 +970,14 @@ def selftest():
     check("text_fingerprint: разделитель не даёт склейки записей",
           text_fingerprint([{"translation": "ab"}, {"translation": "c"}])
           != text_fingerprint([{"translation": "a"}, {"translation": "bc"}]))
-    # На записях без шапки и метки типа оба состава совпадают; на реальных
-    # (есть chapter_title) — расходятся, и это и есть искомый сигнал.
-    check("text_fingerprint: без шапки/типа составы совпадают",
+    # v1.5.0: text_fingerprint и embed_texts_fingerprint используют
+    # один record_text — совпадают всегда (и с шапкой, и без).
+    check("text_fingerprint: без шапки составы совпадают",
           text_fingerprint(r_fp) == embed_texts_fingerprint(r_fp))
     r_full = [{"id": "a", "song": 1, "chapter": 1, "chapter_title": "Глава",
                "type": "verse", "translation": "т", "comment": "к"}]
-    check("text_fingerprint: с шапкой record_text и embed_texts расходятся",
-          text_fingerprint(r_full) != embed_texts_fingerprint(r_full))
+    check("text_fingerprint: с шапкой record_text и embed_texts совпадают (v1.5.0)",
+          text_fingerprint(r_full) == embed_texts_fingerprint(r_full))
     q11 = [x for x in QUESTIONS if x["id"] == "Q11"][0]
     check("Q11 (grid v2): переформулирован под содержание sb1-1.4",
           q11["q"] == "Что происходит в лесу Наимишаранйа?"

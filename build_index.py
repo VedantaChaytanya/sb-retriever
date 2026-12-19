@@ -1,10 +1,12 @@
-# build_index.py v1.4 — нормализация, стемминг, обогащение по типу, BM25 + сборка faiss-индекса
+# build_index.py v1.5.0 — нормализация, стемминг, обогащение по типу, BM25 + сборка faiss-индекса
 # Веданта / Шримад-Бхагаватам (песни 1-3)
-# v1.4: добавлен --vector (bge-m3 -> faiss + _meta.jsonl), GLUE_STOP, метка версии
+# v1.5.0: канонический состав эмбеддера = chapter_title + translation + comment/comment_full
+#         record_text импортируется из text_builder.py (единый источник)
 import hashlib, json, math, re
 from collections import Counter
+from text_builder import record_text
 
-NORM_VERSION = "v1.4"
+NORM_VERSION = "v1.5.0"
 ALIASES = {"матсья": "матсйа"}
 DAY_FORMS = {"день": "дн", "дня": "дн", "дне": "дн", "днем": "дн", "дни": "дн"}
 TYPE_LABELS = {"address": "обращение обращение мантра вступление"}
@@ -84,16 +86,32 @@ def build_texts(records, use_header=True):
     return texts, tokens
 
 def embed_texts(records, use_header=True):
-    """Натуральный текст чанка для эмбеддера — БЕЗ стемминга."""
+    """Натуральный текст чанка для эмбеддера — БЕЗ стемминга.
+
+    v1.5.0: использует канонический record_text из text_builder.py
+    (chapter_title + translation + comment/comment_full).
+    use_header сохранён для обратной совместимости — при False
+    record_text вернёт только translation+comment (без chapter_title).
+    """
     out = []
     for r in records:
-        parts = [r.get("translation", ""), r.get("synonyms", ""), r.get("comment", "")]
         if use_header:
-            parts.insert(0, enrich_header(r))
-        lbl = enrich_type(r)
-        if lbl:
-            parts.append(lbl)
-        out.append(" ".join(p for p in parts if p))
+            # record_text включает chapter_title
+            out.append(record_text(r))
+        else:
+            # фолбэк: translation + comment/comment_full без шапки
+            parts = []
+            t = r.get("translation") or ""
+            if t.strip():
+                parts.append(t.strip())
+            c = r.get("comment") or ""
+            if c.strip():
+                parts.append(c.strip())
+            else:
+                cf = r.get("comment_full") or ""
+                if cf.strip():
+                    parts.append(cf.strip())
+            out.append(" ".join(parts))
     return out
 
 def embed_corpus(records, model_name="BAAI/bge-m3", out_prefix="index/sb",
@@ -107,7 +125,7 @@ def embed_corpus(records, model_name="BAAI/bge-m3", out_prefix="index/sb",
     # ЖЕ порядке, поэтому всегда сходятся.
     records = order_corpus(records)
     texts = embed_texts(records, use_header=use_header)
-    # v1.4.9.2: отпечаток РЕАЛЬНО ушедшего в эмбеддер текста.
+    # v1.5.0: отпечаток текста из record_text (канонический состав).
     fp = embed_text_fingerprint(texts)
     model = SentenceTransformer(model_name)
     emb = model.encode(texts, normalize_embeddings=True, convert_to_numpy=True,
@@ -119,7 +137,7 @@ def embed_corpus(records, model_name="BAAI/bge-m3", out_prefix="index/sb",
         for i, r in enumerate(records):
             f.write(json.dumps({"id": r["id"], "ref": r.get("ref", ""), "pos": i,
                                 "text_fingerprint": fp,
-                                "text_builder": "build_index.embed_texts(use_header=%s)" % bool(use_header)},
+                                "text_builder": "build_index.embed_texts(use_header=%s, v1.5.0: title+translation+comment)" % bool(use_header)},
                                ensure_ascii=False) + "\n")
     print(f"meta: {out_prefix}_meta.jsonl ({len(records)} строк, text_fingerprint={fp[:16]}…, "
           f"use_header={bool(use_header)})")
@@ -127,7 +145,10 @@ def embed_corpus(records, model_name="BAAI/bge-m3", out_prefix="index/sb",
 
 
 def embed_text_fingerprint(texts):
-    """SHA256 по списку текстов, ушедших в эмбеддер (с разделителем записей)."""
+    """SHA256 по списку текстов, ушедших в эмбеддер (с разделителем записей).
+
+    v1.5.0: texts собраны через record_text из text_builder.py.
+    """
     h = hashlib.sha256()
     for t in texts:
         h.update((t or "").encode("utf-8"))
