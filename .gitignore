@@ -1,0 +1,17 @@
+# Крупные артефакты не версионируем: корпус 22 МБ, faiss 10 МБ,
+# PDF-тома (сотни МБ), GGUF-модель (2.5 ГБ) — воспроизводимы или велики.
+chunks_sb.jsonl
+index/
+model/
+sb/
+
+# отчёты прогонов и локальные копии скриптов из results/ — не исходники
+results/
+smoke_result*.json
+out_v14*.json
+
+# кэш
+__pycache__/
+*.pyc
+.ruff_cache/
+.pytest_cache/
