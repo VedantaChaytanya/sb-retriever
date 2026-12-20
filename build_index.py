@@ -2,7 +2,7 @@
 # Веданта / Шримад-Бхагаватам (песни 1-3)
 # v1.5.0: канонический состав эмбеддера = chapter_title + translation + comment/comment_full
 #         record_text импортируется из text_builder.py (единый источник)
-import hashlib, json, math, re
+import hashlib, json, math, os, re
 from collections import Counter
 from text_builder import record_text
 
@@ -132,7 +132,9 @@ def embed_corpus(records, model_name="BAAI/bge-m3", out_prefix="index/sb",
                        show_progress_bar=True, batch_size=batch_size)
     index = faiss.IndexFlatIP(emb.shape[1])
     index.add(emb.astype("float32"))
+    os.makedirs(os.path.dirname(out_prefix + ".faiss") or ".", exist_ok=True)
     faiss.write_index(index, out_prefix + ".faiss")
+    os.makedirs(os.path.dirname(out_prefix + "_meta.jsonl") or ".", exist_ok=True)
     with open(out_prefix + "_meta.jsonl", "w", encoding="utf-8") as f:
         for i, r in enumerate(records):
             f.write(json.dumps({"id": r["id"], "ref": r.get("ref", ""), "pos": i,
