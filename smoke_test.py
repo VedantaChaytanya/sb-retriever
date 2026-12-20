@@ -63,6 +63,8 @@ META_PATH = os.path.join("index", "sb_meta.jsonl")
 
 def set_index_path(path):
     """Установить путь к faiss-индексу и мета-файлу (по умолчанию index/sb.*)."""
+    if not path.endswith(".faiss"):
+        raise ValueError(f"index-path must end with .faiss, got: {path!r}")
     global INDEX_PATH, META_PATH
     INDEX_PATH = path
     META_PATH = path.replace(".faiss", "_meta.jsonl")
@@ -1015,6 +1017,28 @@ def selftest():
               == [r["part"] for r in _bi.order_corpus(sample)])
     except ImportError:
         print("  --  order_corpus пропущен: build_index.py не найден рядом")
+
+    # --- v1.5.0: set_index_path guard и корректность ---
+    default_index = os.path.join("index", "sb.faiss")
+    default_meta = os.path.join("index", "sb_meta.jsonl")
+    try:
+        set_index_path("index/sb")
+        check("set_index_path: .faiss guard работает", False)
+    except ValueError:
+        check("set_index_path: .faiss guard работает", True)
+    # Восстановим дефолт перед следующей проверкой
+    globals()["INDEX_PATH"] = default_index
+    globals()["META_PATH"] = default_meta
+    set_index_path("index/sb_v150.faiss")
+    check("set_index_path: корректный путь устанавливает INDEX_PATH",
+          globals()["INDEX_PATH"] == "index/sb_v150.faiss")
+    check("set_index_path: корректный путь устанавливает META_PATH",
+          globals()["META_PATH"] == "index/sb_v150_meta.jsonl")
+    # Вернём дефолт, чтобы не влиять на остальные тесты
+    globals()["INDEX_PATH"] = default_index
+    globals()["META_PATH"] = default_meta
+    check("set_index_path: после восстановления пути снова дефолт",
+          globals()["INDEX_PATH"] == default_index and globals()["META_PATH"] == default_meta)
 
     if all(results):
         print("selftest: OK")
