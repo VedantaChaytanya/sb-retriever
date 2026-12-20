@@ -45,6 +45,12 @@ import re
 import sys
 from collections import Counter, defaultdict
 from text_builder import record_text
+try:
+    from build_index import order_corpus
+except ImportError:
+    # fallback: простая сортировка по id (не для продакшена, только для selftest)
+    def order_corpus(recs):
+        return sorted(recs, key=lambda r: (str(r.get("id", "")), str(r.get("part", ""))))
 
 SCRIPT_VERSION = "1.5.0"
 NORMALIZATION_VERSION = "v1.4"
@@ -242,9 +248,12 @@ def text_fingerprint(recs):
     (chapter_title + translation + comment/comment_full).
     v1.4.9.2: отпечаток нужен, чтобы отличить «корпус изменился» от
     «индекс собран другим составом полей».
+    Порядок канонический (order_corpus): SHA256 зависит от порядка байт,
+    fingerprint должен быть инвариантен к порядку строк в jsonl, чтобы
+    совпадать с отпечатком build_index.embed_corpus().
     """
     h = hashlib.sha256()
-    for r in recs:
+    for r in order_corpus(recs):
         h.update(record_text(r).encode("utf-8"))
         h.update(b"\x00")          # разделитель записей: без него "ab"+"c" == "a"+"bc"
     return h.hexdigest()
@@ -997,6 +1006,22 @@ def selftest():
                "type": "verse", "translation": "т", "comment": "к"}]
     check("text_fingerprint: с шапкой record_text и embed_texts совпадают (v1.5.0)",
           text_fingerprint(r_full) == embed_texts_fingerprint(r_full))
+    # v1.5.0: инвариантность к порядку входа (order_corpus внутри)
+    import random
+    sample = [
+        {"id": "x", "translation": "A", "comment": "a"},
+        {"id": "y", "translation": "B", "comment": "b"},
+        {"id": "z", "translation": "C", "comment": "c"},
+        {"id": "x", "translation": "A2", "comment": "a2", "part": "2/2"},
+        {"id": "x", "translation": "A3", "comment": "a3", "part": "1/3"},
+    ]
+    fp_sorted = text_fingerprint(sample)
+    random.seed(42)
+    shuffled = list(sample)
+    random.shuffle(shuffled)
+    fp_shuffled = text_fingerprint(shuffled)
+    check("text_fingerprint: инвариантен к порядку входа (order_corpus)",
+          fp_sorted == fp_shuffled)
     q11 = [x for x in QUESTIONS if x["id"] == "Q11"][0]
     check("Q11 (grid v2): переформулирован под содержание sb1-1.4",
           q11["q"] == "Что происходит в лесу Наимишаранйа?"
