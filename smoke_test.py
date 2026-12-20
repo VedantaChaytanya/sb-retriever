@@ -60,6 +60,13 @@ RRF_K = 60
 INDEX_PATH = os.path.join("index", "sb.faiss")
 META_PATH = os.path.join("index", "sb_meta.jsonl")
 
+
+def set_index_path(path):
+    """Установить путь к faiss-индексу и мета-файлу (по умолчанию index/sb.*)."""
+    global INDEX_PATH, META_PATH
+    INDEX_PATH = path
+    META_PATH = path.replace(".faiss", "_meta.jsonl")
+
 # ============================ токенизация v1.4.2 (build_index.py) ============
 #
 # v1.4.9: прод-путь вернулся к токенизатору v1.4.2. Он дал 0.875/0.73 против
@@ -481,7 +488,15 @@ def list_titles(recs):
 
 # ------------------------- векторный канал -------------------------
 
-def make_vec_backend(recs, ids):
+def make_vec_backend(recs, ids, index_path=None, meta_path=None):
+    """Векторный бэкенд: загрузка или сборка faiss-индекса.
+
+    v1.5.0: принимает index_path/meta_path — позволяет работать с
+    альтернативными индексами (sb_v150, sb_v149 и т.д.).
+    По умолчанию использует глобальные INDEX_PATH / META_PATH.
+    """
+    index_path = index_path or INDEX_PATH
+    meta_path = meta_path or META_PATH
     try:
         import numpy as np
         import faiss
@@ -489,11 +504,11 @@ def make_vec_backend(recs, ids):
     except ImportError as e:
         sys.exit(f"Нужны sentence-transformers и faiss-cpu: pip install sentence-transformers faiss-cpu ({e})")
 
-    if os.path.exists(INDEX_PATH):
-        index = faiss.read_index(INDEX_PATH)
-        print(f"индекс: {INDEX_PATH} ({index.ntotal} векторов)")
+    if os.path.exists(index_path):
+        index = faiss.read_index(index_path)
+        print(f"индекс: {index_path} ({index.ntotal} векторов)")
     else:
-        print(f"{INDEX_PATH} не найден — строю индекс (несколько минут на T4)...")
+        print(f"{index_path} не найден — строю индекс (несколько минут на T4)...")
         model = SentenceTransformer(EMBEDDER)
         texts = [record_text(r) for r in recs]
         # v1.4.9.1: batch_size ограничивает матрицу внимания, иначе OOM на T4.
@@ -503,24 +518,24 @@ def make_vec_backend(recs, ids):
         index = faiss.IndexFlatIP(x.shape[1])
         index.add(x)
         os.makedirs("index", exist_ok=True)
-        faiss.write_index(index, INDEX_PATH)
+        faiss.write_index(index, index_path)
         # v1.4.9.1: пишем мету сами — иначе позиции индекса нечем сверить
         # и загрузка чужого индекса небезопасна (маппинг «по порядку chunks»).
         # v1.4.9.2: в каждую строку кладём text_fingerprint — отпечаток текста,
         # который реально ушёл в эмбеддер (record_text по всему корпусу).
         fp = text_fingerprint(recs)
-        with open(META_PATH, "w", encoding="utf-8") as fm:
+        with open(meta_path, "w", encoding="utf-8") as fm:
             for i, cid in enumerate(ids):
                 fm.write(json.dumps({"id": cid, "pos": i,
                                      "text_fingerprint": fp},
                                     ensure_ascii=False) + "\n")
-        print(f"индекс сохранён: {INDEX_PATH}")
-        print(f"мета сохранена: {META_PATH} ({len(ids)} строк, text_fingerprint={fp[:16]}…)")
+        print(f"индекс сохранён: {index_path}")
+        print(f"мета сохранена: {meta_path} ({len(ids)} строк, text_fingerprint={fp[:16]}…)")
 
     pos_to_id = None
-    if os.path.exists(META_PATH):
+    if os.path.exists(meta_path):
         meta_ids, meta_fps, meta_builders = [], [], []
-        with open(META_PATH, encoding="utf-8") as f:
+        with open(meta_path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -533,7 +548,7 @@ def make_vec_backend(recs, ids):
                 if row.get("text_builder"):
                     meta_builders.append(row["text_builder"])
         if meta_ids != ids:
-            print("  ! порядок строк sb_meta.jsonl отличается от chunks_sb.jsonl — позиции индекса мапплю по мета")
+            print("  ! порядок строк мета отличается от chunks_sb.jsonl — позиции индекса мапплю по мета")
         pos_to_id = meta_ids
         # v1.4.9.2: сверяем отпечаток входного текста с текущим корпусом.
         if meta_fps:
@@ -557,12 +572,12 @@ def make_vec_backend(recs, ids):
                     print(f"      в мете: {in_meta[0][:16]}…  у текущего корпуса: {cur[:16]}…")
                     print(f"      сборщик по мете: {builder}")
                     print("      Векторные id могут указывать не на те чанки. "
-                          "Пересоберите индекс: удалите index/sb.faiss и index/sb_meta.jsonl.")
+                          "Пересоберите индекс.")
         else:
-            print("  ! в sb_meta.jsonl нет text_fingerprint (мета от старой версии) — "
+            print("  ! в мета-файле нет text_fingerprint (мета от старой версии) — "
                   "сверка входного текста невозможна, пересоберите индекс")
     else:
-        print("  ! sb_meta.jsonl не найден: позиции индекса мапплю по порядку chunks (проверьте build_index.py)")
+        print("  ! мета-файл не найден: позиции индекса мапплю по порядку chunks (проверьте build_index.py)")
         pos_to_id = ids
     if index.ntotal != len(pos_to_id):
         print(f"  ! размер индекса ({index.ntotal}) != числу id ({len(pos_to_id)}) — возможен рассинхрон")
@@ -645,7 +660,9 @@ def run(args, recs):
 
     vec_search = None
     if args.vector:
-        vec_search = make_vec_backend(recs, ids)
+        vec_search = make_vec_backend(recs, ids,
+                                      index_path=getattr(args, "index_path", None),
+                                      meta_path=getattr(args, "meta_path", None))
 
     if args.vector_only:
         label = f"vector-only({EMBEDDER})"
@@ -1020,6 +1037,9 @@ def main():
     ap.add_argument("--stem", action="store_true",
                     help="однопроходный стеммер v1.4.8; действует только вместе с --shallow-tok")
     ap.add_argument("--out", default=None, help="путь к JSON-отчёту")
+    ap.add_argument("--index-path", default=None,
+                    help="путь к faiss-индексу (.faiss) и мета-файлу (.faiss_meta.jsonl); "
+                         "по умолчанию index/sb.faiss")
     ap.add_argument("--list-titles", action="store_true", help="показать названия глав и число чанков")
     ap.add_argument("--selftest", action="store_true", help="прогнать самопроверку без корпуса")
     args = ap.parse_args()
@@ -1028,6 +1048,10 @@ def main():
     if args.stem and not args.shallow_tok:
         ap.error("--stem работает только вместе с --shallow-tok "
                  "(в прод-режиме стеммер v1.4.2 включён всегда)")
+
+    # v1.5.0: установка пользовательского пути к индексу
+    if args.index_path:
+        set_index_path(args.index_path)
 
     if args.selftest:
         selftest()
